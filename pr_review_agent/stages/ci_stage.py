@@ -45,7 +45,10 @@ class CIStage(Stage):
 
         async with deps.github_factory(write=False) as gh:
             r = GitHubReader(gh, req["owner"], req["repo"])
-            info = await self._wait_for_checks(r, req["number"], cfg)
+            presence = await self._detect(r, req, pr)
+            info = await self._wait_for_checks(r, req["number"], cfg, expect=presence["expected"])
+            # checks with no config file we recognise = a GitHub App CI; still real CI
+            info.configured = presence["label"] or ("CI via GitHub checks" if info.checks else "")
             coverage = CoverageResult(note="No coverage report found in CI artifacts; coverage check skipped.")
             if info.status in ("passed", "failed"):
                 runs = await r.workflow_runs_for_sha(pr["head_ref"], pr["head_sha"])
@@ -58,19 +61,56 @@ class CIStage(Stage):
             elif info.status == "pending":
                 coverage.note = "CI did not finish within the wait window; coverage check skipped."
             else:
-                coverage.note = "No CI configured for this commit; coverage check skipped."
+                coverage.note = presence["skip_note"]
 
-        msg = f"CI: {info.status}" + (f", diff coverage {coverage.percent}%" if coverage.percent is not None else "")
+        msg = f"CI: {info.status}" + (f" [{info.configured}]" if info.configured else " [none configured]") \
+            + (f", diff coverage {coverage.percent}%" if coverage.percent is not None else "")
         return {"ci": info.model_dump(), "coverage": coverage.model_dump()}, msg
 
-    async def _wait_for_checks(self, r: GitHubReader, number: int, cfg: ReviewConfig) -> CIInfo:
+    async def _detect(self, r: GitHubReader, req: dict, pr: dict) -> dict:
+        """Does the repo have CI that reports to GitHub? Read from the base branch so a PR can't
+        fake it. Decides whether waiting makes sense and what to tell the reader if we skip."""
+        base = pr["base_sha"]
+        workflows = {}
+        for e in (await r.list_dir(".github/workflows", base))[:15]:
+            if e["type"] == "file" and e["path"].endswith((".yml", ".yaml")):
+                workflows[e["path"]] = await r.file_text(e["path"], base) or ""
+        root = [e["path"].rsplit("/", 1)[-1] for e in await r.list_dir("", base)]
+        found = CI.detect_ci(workflows, root)
+        reports = bool(found["actions"])
+        if found["external"] and not reports:
+            rest = deps.rest_factory()
+            try:   # external CI only helps if it posts statuses; the base commit tells us if it does
+                reports = any(c and not CI.SELF_CHECK_NAMES.search(c)
+                              for c in await rest.status_contexts(req["owner"], req["repo"], base))
+            except Exception:  # noqa: BLE001 — detection is best effort; fall back to "not reporting"
+                reports = False
+            finally:
+                await rest.aclose()
+        label = CI.describe_ci(found)
+        skipped = ("skipped CI-based checks (test results, coverage); "
+                   "this review uses code analysis and the AI agents only.")
+        if not label:
+            note = f"No CI configured for this repository; {skipped}"
+        elif not reports:
+            note = f"{label} found, but it does not report results to GitHub; {skipped}"
+        else:
+            note = f"{label} is configured but reported no checks for this commit; {skipped}"
+        return {"expected": reports, "label": label, "skip_note": note}
+
+    async def _wait_for_checks(self, r: GitHubReader, number: int, cfg: ReviewConfig, *,
+                               expect: bool) -> CIInfo:
+        """Waits only when the repo has CI that reports to GitHub. Then "no checks yet" counts as
+        pending too: in Actions our job often starts before the repo's CI has registered its checks.
+        Checks that already exist prove CI reports here, so those are waited on regardless."""
         deadline = time.monotonic() + (cfg.limits.ci_wait_seconds if in_ci() else 0)
         while True:
             signals, missing = await r.ci_signals(number)
             info = CI.summarise_checks(signals)
             if missing:
                 info.note = (info.note + " " if info.note else "") + f"(not readable with this token: {missing})"
-            if info.status != "pending" or time.monotonic() >= deadline:
+            waiting = info.status == "pending" or (expect and info.status == "unavailable")
+            if not waiting or time.monotonic() >= deadline:
                 return info
             await asyncio.sleep(cfg.limits.ci_poll_seconds)
 

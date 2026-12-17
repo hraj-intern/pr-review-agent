@@ -124,7 +124,7 @@ async def test_no_ci_means_coverage_skipped_with_note(world):
     assert st["ci"]["status"] == "unavailable"
     assert not st["coverage"]["available"] and "No CI" in st["coverage"]["note"]
     assert "coverage/uncovered" not in rules(st)
-    assert "coverage check skipped" in st["proposal_md"]
+    assert "skipped CI-based checks" in st["proposal_md"]
 
 
 async def test_ci_without_coverage_artifact(world):

@@ -54,7 +54,7 @@
 
 {% endif %}
 **Files reviewed:** {{ reviewed|length }}{{ (" · skipped: %d" % skipped|length) if skipped else "" }} · changed lines: {{ result.changed_lines }} · commits: {{ commits|length }}{{ (" · existing review threads: %d open, %d resolved" % (discussion.open, discussion.resolved)) if (discussion.open or discussion.resolved) else "" }}  
-**Tests & CI:** CI {{ ci.status }} · {{ ("diff coverage **%s%%** (%d/%d lines)" % (coverage.percent, coverage.covered_lines, coverage.changed_lines)) if coverage.percent is not none else coverage.note }}{{ (" " ~ ci.note|e_md) if ci.note and "not readable" in ci.note else "" }}  
+**Tests & CI:** {{ ("CI %s (%s)" % (ci.status, ci.configured|e_md)) if ci.configured else "CI not configured" }} · {{ ("diff coverage **%s%%** (%d/%d lines)" % (coverage.percent, coverage.covered_lines, coverage.changed_lines)) if coverage.percent is not none else coverage.note }}{{ (" " ~ ci.note|e_md) if ci.note and "not readable" in ci.note else "" }}  
 {% if lint_notes %}
 **Linters:** {{ lint_notes|map("e_md")|join(" · ") }}
 {% endif %}

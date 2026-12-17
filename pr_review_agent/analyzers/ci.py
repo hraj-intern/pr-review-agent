@@ -30,6 +30,37 @@ def is_self(check: dict) -> bool:
     return bool(SELF_CHECK_NAMES.search(check.get("name", "")))
 
 
+# CI systems that run outside GitHub Actions; they only help us if they post commit statuses.
+EXTERNAL_CI = {"Jenkins": re.compile(r"(?i)^jenkinsfile"), "GitLab CI": re.compile(r"^\.gitlab-ci\.ya?ml$"),
+               "CircleCI": re.compile(r"^\.circleci$"), "Travis CI": re.compile(r"^\.travis\.ya?ml$"),
+               "Azure Pipelines": re.compile(r"^azure-pipelines\.ya?ml$"),
+               "Bitbucket Pipelines": re.compile(r"^bitbucket-pipelines\.ya?ml$")}
+# \b keeps `pull_request_target` (review-bot style, no PR code) from counting as CI
+PR_TRIGGER = re.compile(r"\b(pull_request|push|merge_group)\b(?!_)")
+OUR_WORKFLOW = re.compile(r"pr-review-agent|pr_review_agent")
+
+
+def detect_ci(workflows: dict[str, str], root_names: list[str]) -> dict:
+    """What CI the repo has, from the base branch. `workflows` = {path: text} of .github/workflows.
+    Our own review workflows don't count, nor workflows that never run for PRs/pushes."""
+    actions = sorted(posixpath_stem(p) for p, text in workflows.items()
+                     if not OUR_WORKFLOW.search(text) and PR_TRIGGER.search(text))
+    external = sorted({name for name, rx in EXTERNAL_CI.items() for n in root_names if rx.search(n)})
+    return {"actions": actions, "external": external}
+
+
+def posixpath_stem(path: str) -> str:
+    return path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+
+
+def describe_ci(presence: dict) -> str:
+    parts = []
+    if presence.get("actions"):
+        parts.append("GitHub Actions: " + ", ".join(presence["actions"][:5]))
+    parts += presence.get("external", [])
+    return "; ".join(parts)
+
+
 def summarise_checks(checks: list[dict]) -> CIInfo:
     relevant = [c for c in checks if not is_self(c)]
     if not relevant:

@@ -90,3 +90,4 @@ class CIInfo(BaseModel):
     checks: list[dict] = Field(default_factory=list)       # name, status, conclusion
     failed_jobs: list[dict] = Field(default_factory=list)  # name, log_tail
     note: str = ""
+    configured: str = ""     # CI detected in the repo, e.g. "GitHub Actions: build"; "" = none

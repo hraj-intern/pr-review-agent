@@ -238,5 +238,8 @@ class FakeRest:
         self.w.setdefault("gate", []).append({"sha": sha, "state": state, "description": description,
                                               "context": context})
 
+    async def status_contexts(self, owner, repo, ref):
+        return list(self.w.get("base_status_contexts", []))
+
     async def permission(self, owner, repo, user):
         return self.w.get("permissions", {}).get(user, "read")

@@ -52,6 +52,14 @@ class GitHubRest:
         r = await self._send("POST", f"/repos/{owner}/{repo}/statuses/{sha}", json=payload)
         r.raise_for_status()
 
+    async def status_contexts(self, owner: str, repo: str, ref: str) -> list[str]:
+        """Contexts of commit statuses on `ref` (no MCP tool reads statuses for an arbitrary commit)."""
+        r = await self._send("GET", f"/repos/{owner}/{repo}/commits/{ref}/status")
+        if r.status_code in (403, 404, 422):
+            return []
+        r.raise_for_status()
+        return [s.get("context", "") for s in r.json().get("statuses", [])]
+
     async def permission(self, owner: str, repo: str, user: str) -> str:
         """Returns admin | maintain | write | triage | read | none."""
         r = await self._send("GET", f"/repos/{owner}/{repo}/collaborators/{user}/permission")
