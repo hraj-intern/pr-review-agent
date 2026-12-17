@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 
 from ..schemas import CIInfo, FileChange, Finding
@@ -18,8 +19,19 @@ SOURCE_LANGS = {"python", "javascript", "typescript", "java", "kotlin", "go", "r
                 "csharp", "rust", "scala", "swift", "c", "cpp"}
 
 
+def is_self(check: dict) -> bool:
+    """Our own job must never count as CI (seen live: the job 'review' waited 10 min for itself).
+    In Actions the current run is identified by GITHUB_RUN_ID, which appears in the check's URL."""
+    run_id = os.environ.get("GITHUB_RUN_ID")
+    if run_id and f"/runs/{run_id}/" in str(check.get("details_url") or ""):
+        return True
+    if (job := os.environ.get("GITHUB_JOB")) and check.get("name") == job and check.get("status") != "completed":
+        return True
+    return bool(SELF_CHECK_NAMES.search(check.get("name", "")))
+
+
 def summarise_checks(checks: list[dict]) -> CIInfo:
-    relevant = [c for c in checks if not SELF_CHECK_NAMES.search(c.get("name", ""))]
+    relevant = [c for c in checks if not is_self(c)]
     if not relevant:
         return CIInfo(status="unavailable", note="No CI checks found for the head commit.")
     if any(c.get("status") != "completed" for c in relevant):

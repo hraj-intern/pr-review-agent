@@ -248,11 +248,14 @@ class ModelPool:
 
         errors: list[str] = []
         bad_requests = 0
+        slow_providers: set[str] = set()
         for slot in self.candidates(role):
             if not slot.available(self._clock()):
                 continue
             if bad_requests >= MAX_BAD_REQUESTS:
                 break   # the request itself is the problem; more keys won't fix it
+            if slot.provider in slow_providers:
+                continue    # a timeout means the model is slow, not the key: try the other provider
             async with slot.lock:
                 await self._pace(slot)
                 slot.calls += 1
@@ -277,6 +280,8 @@ class ModelPool:
                         bad_requests += 1
                     elif cool:
                         slot.cooldown_until = self._clock() + cool
+                    if kind == "timeout":
+                        slow_providers.add(slot.provider)
                     continue
             self._account(role, slot, resp)
             text = response_text(resp)

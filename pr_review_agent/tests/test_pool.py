@@ -121,7 +121,8 @@ async def test_timeout_fails_over(monkeypatch):
 
     p, _, _ = pool(script)
     assert response_text(await p.generate("security", req())) == "ok"
-    assert all(s.cooldown_until > 0 for s in p.slots if s.provider == "gemini")
+    gem = [s for s in p.slots if s.provider == "gemini"]
+    assert sum(s.cooldown_until > 0 for s in gem) == 1      # only the slot actually tried is cooled
 
 
 async def test_budget_enforced_and_usage_accounted():
@@ -173,6 +174,19 @@ async def test_bad_request_stops_after_two_attempts():
     with pytest.raises(AllModelsFailed):
         await p.generate("correctness", req())
     assert len(calls) == 2                           # not 6 slots' worth of wasted calls
+
+
+async def test_timeout_skips_other_keys_of_same_provider():
+    """Seen in Actions: Gemini timed out on key 2, then again on key 3 (+100s each) before Groq."""
+    calls = []
+
+    def script(role, r, m):
+        calls.append(m)
+        return TimeoutError() if "gemini" in m else "ok-from-groq"
+
+    p, _, _ = pool(script)
+    assert response_text(await p.generate("security", req())) == "ok-from-groq"
+    assert sum("gemini" in c for c in calls) == 1           # one slow attempt, not one per key
 
 
 @pytest.mark.parametrize("exc,kind", [

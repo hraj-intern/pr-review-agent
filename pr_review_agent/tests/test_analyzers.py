@@ -227,6 +227,19 @@ def test_summarise_checks_ignores_self_and_detects_states():
     assert ci.summarise_checks([{"name": "t", "status": "queued"}]).status == "pending"
 
 
+def test_own_running_job_is_not_ci(monkeypatch):
+    """Seen in Actions: our job 'review' was in_progress, so the agent waited 10 min for itself."""
+    monkeypatch.setenv("GITHUB_RUN_ID", "49973326227")
+    monkeypatch.setenv("GITHUB_JOB", "review")
+    own_by_url = {"name": "anything", "status": "in_progress",
+                  "details_url": "https://github.com/o/r/actions/runs/49973326227/job/1"}
+    own_by_name = {"name": "review", "status": "in_progress", "details_url": ""}
+    other = {"name": "build", "status": "completed", "conclusion": "success",
+             "details_url": "https://github.com/o/r/actions/runs/111/job/2"}
+    assert ci.summarise_checks([own_by_url, own_by_name]).status == "unavailable"
+    assert ci.summarise_checks([own_by_url, other]).status == "passed"
+
+
 def test_test_heuristics():
     src = FileChange(path="src/a.py", status="modified", additions=30, language="python")
     t = FileChange(path="tests/test_a.py", status="modified", additions=3, language="python")

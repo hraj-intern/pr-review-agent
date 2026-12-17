@@ -147,7 +147,7 @@ class GitHubReader:
     async def check_runs(self, number: int) -> list[dict]:
         data = await self._pr(number, "get_check_runs")
         return [{"id": r.get("id"), "name": r.get("name", ""), "status": r.get("status", ""),
-                 "conclusion": r.get("conclusion")}
+                 "conclusion": r.get("conclusion"), "details_url": r.get("details_url") or r.get("html_url") or ""}
                 for r in _as_list(data, "check_runs", "checkRuns")]
 
     async def commit_statuses(self, number: int) -> list[dict]:
