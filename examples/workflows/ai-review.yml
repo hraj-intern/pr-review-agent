@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v4          # BASE branch, not the PR head
         with:
           persist-credentials: false
-      - uses: hraj-intern/pr-review-agent@v0.1.4
+      - uses: hraj-intern/pr-review-agent@v0.1.5
         with:
           mode: review
           pr-number: ${{ github.event.pull_request.number }}

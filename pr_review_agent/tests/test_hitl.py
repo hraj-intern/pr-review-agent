@@ -261,7 +261,28 @@ async def test_help_and_rerun(world):
     assert "/ai-review dismiss" in world["comments"][-1]["body"]
     res = await cmd(world, "bob", "/ai-review rerun")
     assert res["ok"] == "rerun" and bot_comment(world) and world["gate"]
-    assert (555, "eyes") in world["reactions"]
+    assert (555, "eyes") in world["reactions"] and (555, "rocket") in world["reactions"]
+    # seen live: the proposal is edited in place far up the thread, so the bot must answer next
+    # to the command or a successful rerun looks like it did nothing
+    reply = world["comments"][-1]["body"]
+    assert reply.startswith("@bob re-review done") and f"#issuecomment-{res['comment_id']}" in reply
+    assert "gate **failure**" in reply and "/100" in reply
+
+
+async def test_rerun_skip_and_failure_are_reported_not_silent(world, monkeypatch):
+    world["pr"]["state"] = "closed"                       # ingest skips closed PRs
+    res = await cmd(world, "bob", "/ai-review rerun")
+    assert res["skipped"] and (555, "rocket") not in world.get("reactions", [])
+    assert world["comments"][-1]["body"] == "@bob re-review skipped: PR is closed."
+
+    import pr_review_agent.__main__ as M
+
+    async def broken(*a, **k):
+        return {"skip": "ingest failed: GitHubError: 503", "error": True}
+    monkeypatch.setattr(M, "run_review", broken)
+    res = await cmd(world, "bob", "/ai-review rerun", comment_id=556)
+    assert "503" in res["error"] and (556, "rocket") not in world.get("reactions", [])
+    assert world["comments"][-1]["body"].startswith("@bob re-review did not finish: ingest failed")
 
 
 # ---------- explain (1 LLM call) ----------

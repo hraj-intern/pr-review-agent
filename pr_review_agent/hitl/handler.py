@@ -96,7 +96,7 @@ class Handler:
                     await writer.reply(self.number, C.HELP)
                     return {"ok": "help"}
                 if cmd.name == "rerun":
-                    return await self._rerun(writer, comment_id)
+                    return await self._rerun(writer, comment_id, user)
 
                 comments = await reader.issue_comments(self.number)
                 bot_id, st = hidden.find_bot_state(comments)
@@ -211,12 +211,31 @@ class Handler:
                                         "<sub>AI explanation — verify before acting.</sub>")
         return {"ok": "explain", "id": f["id"]}
 
-    async def _rerun(self, writer, comment_id) -> dict:
+    async def _rerun(self, writer, comment_id, user: str) -> dict:
+        """The review edits the proposal comment in place, usually far above the command in the
+        thread, so always answer next to the command: a rerun takes minutes and must not look dead."""
         from ..__main__ import run_review
         if comment_id:
             await writer.react(self.number, comment_id, "eyes")
         st = await run_review(f"{self.owner}/{self.repo}#{self.number}", force=True, post=True, pool=self.pool)
-        return {"ok": "rerun", "error": st.get("error")}
+        posted, result = st.get("posted") or {}, st.get("result") or {}
+        if st.get("error") or not posted:
+            reason = st.get("skip") or "the review did not complete"
+            await writer.reply(self.number, f"@{user} re-review did not finish: {reason}. "
+                                            "Nothing was changed; try `/ai-review rerun` again later.")
+            return {"ok": "rerun", "error": reason}
+        if st.get("skip"):           # e.g. closed / draft / docs-only: nothing was reviewed
+            await writer.reply(self.number, f"@{user} re-review skipped: {st['skip']}.")
+            return {"ok": "rerun", "error": None, "skipped": st["skip"]}
+        sha = ((st.get("pr") or {}).get("head_sha") or "")[:7]
+        link = (f"https://github.com/{self.owner}/{self.repo}/pull/{self.number}"
+                f"#issuecomment-{posted['comment_id']}") if posted.get("comment_id") else "the review comment"
+        score = f"score **{result['score']}/100**, " if result.get("score") is not None else ""
+        await writer.reply(self.number, f"@{user} re-review done for `{sha}`: {score}gate **{posted.get('gate')}**, "
+                                        f"{len(st.get('findings') or [])} finding(s). Updated review: {link}")
+        if comment_id:
+            await writer.react(self.number, comment_id, "rocket")
+        return {"ok": "rerun", "error": None, "comment_id": posted.get("comment_id")}
 
 
 def event_from_env() -> dict | None:
