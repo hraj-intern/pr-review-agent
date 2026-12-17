@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from google.adk.agents import LlmAgent, ParallelAgent
 from google.adk.agents.readonly_context import ReadonlyContext
 from google.genai import types
@@ -70,12 +72,26 @@ def _should_skip(st: dict, role: str) -> str | None:
     return None
 
 
-def _before(role: str):
+def _before(role: str, agent_name: str):
     async def cb(callback_context):
         st = _state(callback_context)
+        now = round(time.time(), 3)
         if reason := _should_skip(st, role):
             callback_context.state[f"raw_{role}"] = f'{{"skipped": "{reason}"}}'
+            callback_context.state[f"trace_{agent_name}"] = {"start": now, "end": now, "status": "skipped",
+                                                             "note": reason}
             return _skip(reason)
+        callback_context.state[f"trace_{agent_name}"] = {"start": now, "end": None, "status": "running"}
+        return None
+    return cb
+
+
+def _after(agent_name: str):
+    async def cb(callback_context):
+        t = dict(callback_context.state.get(f"trace_{agent_name}") or {})
+        if t.get("status") == "running":
+            t.update(end=round(time.time(), 3), status="ok")
+            callback_context.state[f"trace_{agent_name}"] = t
         return None
     return cb
 
@@ -92,14 +108,20 @@ def _instruction(role: str):
     return build
 
 
+def agent_name(role: str) -> str:
+    return {"triage": "triage", "verify": "verifier"}.get(role, f"{role}_reviewer")
+
+
 def llm_agent(pool: ModelPool, role: str) -> LlmAgent:
+    name = agent_name(role)
     return LlmAgent(
-        name=f"{role}_reviewer" if role != "triage" else "triage",
+        name=name,
         description=f"{role} LLM role",
         model=PooledLlm(pool, role),
         instruction=_instruction(role),
         include_contents="none",
-        before_agent_callback=_before(role),
+        before_agent_callback=_before(role, name),
+        after_agent_callback=_after(name),
         output_key=f"raw_{role}",
     )
 
@@ -111,14 +133,19 @@ def verify_agent(pool: ModelPool) -> LlmAgent:
 
     async def before(callback_context):
         st = _state(callback_context)
+        now = round(time.time(), 3)
         if st.get("skip") or not verify_candidates(st):
             callback_context.state["raw_verify"] = '{"skipped": "nothing to verify"}'
+            callback_context.state["trace_verifier"] = {"start": now, "end": now, "status": "skipped",
+                                                        "note": "nothing to verify"}
             return _skip("nothing to verify")
+        callback_context.state["trace_verifier"] = {"start": now, "end": None, "status": "running"}
         return None
 
     return LlmAgent(name="verifier", description="verify high/critical LLM findings",
                     model=PooledLlm(pool, "verify"), instruction=build, include_contents="none",
-                    before_agent_callback=before, output_key="raw_verify")
+                    before_agent_callback=before, after_agent_callback=_after("verifier"),
+                    output_key="raw_verify")
 
 
 def verify_candidates(st: dict) -> list[dict]:

@@ -1,6 +1,8 @@
 {{ hidden_state }}
 ## 🤖 AI Review — proposed review{{ " (code-only)" if code_only else "" }}
 
+<sub>{{ mode_label }}</sub>
+
 {% if skip %}
 > Review skipped: **{{ skip|e_md }}**
 
@@ -118,11 +120,29 @@ _{{ suppressed_count }} lower-priority or previously dismissed finding(s) hidden
 
 {% endif %}
 {% if reviewer_rows %}
-<details><summary>Reviewers{{ (" · %d LLM call(s), %s tokens" % (usage.calls, "{:,}".format(usage.total_tokens))) if usage else "" }}</summary>
+<details><summary>Reviewers{{ (" · %d LLM call(s), %s tokens · est. cost %s" % (usage.calls, "{:,}".format(usage.total_tokens), usage.get("cost_usd")|cost)) if usage else "" }}</summary>
 
 {% for name, text in reviewer_rows %}
 - {{ name }}: {{ text }}
 {% endfor %}
+{% if usage %}
+
+<sub>Estimated cost uses list prices from LiteLLM's price table for the models actually called; on free-tier keys the real cost is $0.{{ " Some models had no known price." if not usage.get("priced", true) else "" }}</sub>
+{% endif %}
+
+</details>
+
+{% endif %}
+{% if trace %}
+<details><summary>Agent trace ({{ trace|length }} agents · {{ "%.1f"|format(trace[-1].start_s + trace[-1].dur_s) }}s)</summary>
+
+| # | Agent | Type | Start | Duration | Status | Model | Tokens | Est. cost |
+|---|---|---|---|---|---|---|---|---|
+{% for t in trace %}
+| {{ loop.index }} | `{{ t.agent }}` | {{ t.kind }} | +{{ t.start_s }}s | {{ t.dur_s }}s | {{ t.status }}{{ (" (" ~ t.note|e_md ~ ")") if t.note else "" }}{{ (" · %d failover(s)" % t.failovers) if t.failovers else "" }} | {{ t.models or "—" }} | {{ "{:,}".format(t.tokens) if t.tokens else "—" }} | {{ (t.cost|cost) if t.kind == "AI" and t.tokens else "—" }} |
+{% endfor %}
+
+<sub>The four reviewers run in parallel (same start offset). Full span-level trace incl. every GitHub MCP call: `adk web` → Trace tab.</sub>
 
 </details>
 

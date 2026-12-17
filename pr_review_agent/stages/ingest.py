@@ -18,13 +18,18 @@ from ..github.pr_ref import PRRefError, parse_pr_ref
 from ..github.reader import GitHubReader
 from ..hitl.state import find_bot_state
 from ..schemas import FileChange, PRRef
-from .base import Stage, deps
+from .base import TRACE_ORDER, Stage, deps
 
 LINTABLE_OR_DUP = {"python", "javascript", "typescript", "java", "go", "ruby", "php", "csharp", "kotlin"}
 MAX_SIBLINGS = 20
 CONVENTION_FILES = (".github/CONTRIBUTING.md", "CONTRIBUTING.md", "docs/CONTRIBUTING.md", "STYLEGUIDE.md")
 _FORCE = re.compile(r"(?i)\b(force|rerun)\b")
 _MODE = re.compile(r"(?i)\bmode\s*[=:]\s*(propose|auto)\b")
+# Chat is draft mode (report only) unless the user explicitly asks to post. Deliberately explicit
+# phrases: a PR URL or casual text ("review this post") must never write to GitHub.
+_POST = re.compile(r"(?i)\b(post it|post to github|post (the )?(review|results|comments?)|publish to github)\b"
+                   r"|(?:^|\s)--post\b")
+_AUTO = re.compile(r"(?i)\b(automated|auto)[ -]?(review )?mode\b|\bmode\s*[=:]\s*auto\b")
 
 
 def default_repo(ctx: InvocationContext) -> str | None:
@@ -43,8 +48,12 @@ def _request(ctx: InvocationContext) -> dict[str, Any]:
     if seeded.get("origin") == "cli" and (seeded["owner"], seeded["repo"], seeded["number"]) == \
             (ref.owner, ref.repo, ref.number):
         return seeded
-    return {**ref.model_dump(), "origin": "chat", "post": False, "force": bool(_FORCE.search(text)),
-            "mode": (m[1].lower() if (m := _MODE.search(text)) else None)}
+    auto = bool(_AUTO.search(text))
+    post = auto or bool(_POST.search(text))
+    mode = "auto" if auto else (m[1].lower() if (m := _MODE.search(text)) else None)
+    # an explicit "post it" in chat is a deliberate request: don't skip as "already reviewed"
+    return {**ref.model_dump(), "origin": "chat", "post": post, "mode": mode,
+            "force": post or bool(_FORCE.search(text))}
 
 
 # Every key a run produces. Reset at the start of each run so a second PR in the same chat
@@ -54,7 +63,7 @@ RUN_KEYS = ("skip", "error", "pr", "config", "prior", "files", "contents", "cont
             "coverage", "code_findings",
             "llm_findings", "triage", "summary", "reviewers", "findings", "suppressed_count", "result",
             "llm_usage", "proposal_md", "posted", "raw_triage", "raw_correctness", "raw_security",
-            "raw_maintainability", "raw_test_gap", "raw_verify")
+            "raw_maintainability", "raw_test_gap", "raw_verify") + tuple(f"trace_{n}" for n in TRACE_ORDER)
 USAGE = ("Give me a GitHub pull request to review, e.g. `https://github.com/owner/repo/pull/12`, "
          "`owner/repo#12`, or just `#12` once a repository is known.")
 
@@ -91,7 +100,8 @@ class IngestStage(Stage):
             comments = await r.issue_comments(ref.number)
             comment_id, prior = find_bot_state(comments)
             delta["prior"] = {"comment_id": comment_id, "state": prior}
-            if prior and prior.get("head_sha") == pr["head_sha"] and not req.get("force"):
+            # dedupe only matters for runs that post (CI): a person asking in chat always gets a review
+            if prior and prior.get("head_sha") == pr["head_sha"] and not req.get("force") and req.get("post"):
                 return {**delta, "skip": "head commit already reviewed (use rerun to force)"}, \
                     f"Skipped {ref.slug}: already reviewed {pr['head_sha'][:7]}"
 

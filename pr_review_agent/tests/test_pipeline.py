@@ -97,8 +97,12 @@ async def test_already_reviewed_sha_skips_unless_forced_and_keeps_dismissals(wor
     prior["dismissed"] = {crit["fp"]: {"by": "maintainer", "reason": "test fixture"}}
     world["comments"] = [{"id": 11, "user": {"login": hidden.bot_login()}, "body": hidden.encode(prior)}]
 
-    again = await run_review("acme/svc#7")
+    again = await run_review("acme/svc#7", post=True)              # CI re-run on the same commit
     assert "already reviewed" in again["skip"]
+
+    # a read-only review (chat / CLI without --post) is always done, and respects human decisions
+    readonly = await run_review("acme/svc#7")
+    assert not readonly["skip"] and "secret/aws-access-key" not in rules(readonly)
 
     forced = await run_review("acme/svc#7", force=True)
     assert "secret/aws-access-key" not in rules(forced)        # human dismissal respected

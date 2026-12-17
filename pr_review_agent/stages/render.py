@@ -15,7 +15,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from ..hitl import state as hidden
 from ..schemas import SEVERITY_ORDER, CoverageResult
-from .base import Stage
+from .base import LLM_ROLE_OF, TRACE_ORDER, Stage
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 CAT_TITLES = {"security": "Security", "correctness": "Correctness & bugs", "test_ci": "Tests & CI",
@@ -40,6 +40,49 @@ def e_block(s: str) -> str:
     """Code example inside a fenced block in a list item: indent, and make fences unclosable."""
     lines = str(s or "").replace("```", "ˋˋˋ").replace("<!--", "<!−−").splitlines()[:25]
     return "\n".join("  " + ln for ln in lines)
+
+
+def mode_label(st: dict) -> str:
+    req = st.get("request") or {}
+    mode = ((st.get("config") or {}).get("mode")) or "propose"
+    if not req.get("post"):
+        return "Mode: **Draft review** — report only, nothing was posted to GitHub."
+    if mode == "auto":
+        return "Mode: **Automated review** — High/Critical findings are posted as inline comments automatically."
+    return "Mode: **Proposed review** — tick findings and comment `/ai-review publish` to post them inline."
+
+
+def fmt_cost(usd: float | None) -> str:
+    if usd is None:
+        return "n/a"
+    return f"${usd:.4f}" if usd < 1 else f"${usd:.2f}"
+
+
+def trace_rows(st: dict) -> list[dict]:
+    """Timeline of the agents that ran: start offset, duration, models, tokens, estimated cost."""
+    traces = {n: st.get(f"trace_{n}") for n in TRACE_ORDER if st.get(f"trace_{n}")}
+    if not traces:
+        return []
+    t0 = min(t["start"] for t in traces.values())
+    calls = (st.get("llm_usage") or {}).get("calls_log") or []
+    rows = []
+    for name, t in traces.items():
+        role = LLM_ROLE_OF.get(name)
+        mine = [c for c in calls if c["role"] == role] if role else []
+        ok = [c for c in mine if c["status"] in ("ok", "cached")]
+        failed = [c for c in mine if c["status"] not in ("ok", "cached")]
+        models = sorted({("cache" if c["status"] == "cached" else c["model"].split("/")[-1]) for c in ok})
+        costs = [c["cost_usd"] for c in ok]
+        end = t.get("end") or t["start"]
+        rows.append({
+            "agent": name, "kind": "AI" if role else "code", "status": t.get("status", "ok"),
+            "note": t.get("note") or "",
+            "start_s": round(t["start"] - t0, 1), "dur_s": round(max(0.0, end - t["start"]), 1),
+            "models": ", ".join(models), "failovers": len(failed),
+            "tokens": sum(c["input_tokens"] + c["output_tokens"] for c in ok),
+            "cost": None if any(c is None for c in costs) else sum(costs),
+        })
+    return rows
 
 
 def discussion(st: dict) -> dict:
@@ -72,6 +115,7 @@ _env = Environment(loader=FileSystemLoader(TEMPLATES), undefined=StrictUndefined
 _env.filters["e_md"] = e_md
 _env.filters["e_code"] = e_code
 _env.filters["e_block"] = e_block
+_env.filters["cost"] = fmt_cost
 
 
 def build_state(st: dict, findings: list[dict], cap: int) -> dict:
@@ -114,6 +158,7 @@ def render(st: dict) -> str:
         commits=st.get("commits") or [], discussion=discussion(st), lint_notes=st.get("lint_notes") or [],
         components=st.get("components") or {"modules": [], "apis": [], "dependencies": [], "infra": [],
                                             "new_imports": []},
+        mode_label=mode_label(st), trace=trace_rows(st),
     )
     # degrade the hidden state before ever exceeding GitHub's comment size limit
     for cap in (STATE_FIELD_CAP, 200, 60):

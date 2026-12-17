@@ -112,8 +112,11 @@ class Usage:
     cache_hits: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    cost_usd: float = 0.0
+    priced: bool = True              # False if any call used a model with no known price
     failures: list[str] = field(default_factory=list)
     by_role: dict[str, dict] = field(default_factory=dict)
+    calls_log: list[dict] = field(default_factory=list)   # per model call, incl. failed attempts
 
     @property
     def total(self) -> int:
@@ -122,7 +125,29 @@ class Usage:
     def as_dict(self) -> dict:
         return {"calls": self.calls, "cache_hits": self.cache_hits, "input_tokens": self.input_tokens,
                 "output_tokens": self.output_tokens, "total_tokens": self.total,
-                "failures": self.failures[-20:], "by_role": self.by_role}
+                "cost_usd": round(self.cost_usd, 6), "priced": self.priced,
+                "failures": self.failures[-20:], "by_role": self.by_role, "calls_log": self.calls_log[-60:]}
+
+
+def price_per_token(model: str) -> tuple[float, float] | None:
+    """(input, output) USD per token from LiteLLM's bundled price table (no network). These are
+    list prices for paid usage; free-tier calls cost nothing, so this is an estimate of what the
+    same review would cost on a paid plan."""
+    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    try:
+        import litellm
+    except ImportError:
+        return None
+    info = litellm.model_cost.get(model) or litellm.model_cost.get(model.split("/", 1)[-1])
+    if not info or info.get("input_cost_per_token") is None:
+        return None
+    out = info.get("output_cost_per_token") or 0.0
+    return float(info["input_cost_per_token"]), float(out)
+
+
+def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float | None:
+    p = price_per_token(model)
+    return None if p is None else input_tokens * p[0] + output_tokens * p[1]
 
 
 def classify_error(exc: BaseException) -> tuple[str, float]:
@@ -242,6 +267,10 @@ class ModelPool:
         if (hit := self.cache.get(key)) is not None:
             self.usage.cache_hits += 1
             self._role_usage(role)["cached"] = True
+            now = round(time.time(), 3)
+            self.usage.calls_log.append({"role": role, "model": "cache", "key": None, "status": "cached",
+                                         "start": now, "end": now, "input_tokens": 0, "output_tokens": 0,
+                                         "cost_usd": 0.0})
             return _text_response(hit)
         if self.remaining <= 0:
             raise BudgetExceeded(f"token budget {self.budget} spent")
@@ -265,6 +294,7 @@ class ModelPool:
                 # ADK stamps the agent's model name ("pool/<role>") on the request, and LiteLlm
                 # prefers request.model over its own — so it must be the concrete slot model.
                 slot_request = request.model_copy(update={"model": slot.model})
+                started = time.time()
                 try:
                     resp = await asyncio.wait_for(_one(inner, slot_request), slot.spec.timeout + 15)
                 except Exception as exc:  # noqa: BLE001 — classify and fail over
@@ -273,6 +303,7 @@ class ModelPool:
                     msg = f"{role}@{slot.name}: {kind} ({type(exc).__name__}: {str(exc)[:120]})"
                     errors.append(msg)
                     self.usage.failures.append(msg)
+                    self._log_call(role, slot, started, kind, 0, 0)
                     log.warning(msg)
                     if kind == "fatal":
                         slot.disabled = kind
@@ -283,7 +314,7 @@ class ModelPool:
                     if kind == "timeout":
                         slow_providers.add(slot.provider)
                     continue
-            self._account(role, slot, resp)
+            self._account(role, slot, resp, started)
             text = response_text(resp)
             if not text.strip():
                 errors.append(f"{role}@{slot.name}: empty response")
@@ -292,7 +323,7 @@ class ModelPool:
             return resp
         raise AllModelsFailed("; ".join(errors) or f"no available model slot for role {role!r}")
 
-    def _account(self, role: str, slot: Slot, resp: LlmResponse) -> None:
+    def _account(self, role: str, slot: Slot, resp: LlmResponse, started: float) -> None:
         um = resp.usage_metadata
         inp = (um.prompt_token_count or 0) if um else 0
         out = ((um.candidates_token_count or 0) + (um.thoughts_token_count or 0)) if um else 0
@@ -300,10 +331,25 @@ class ModelPool:
             out = max(0, um.total_token_count - inp)
         self.usage.input_tokens += inp
         self.usage.output_tokens += out
+        cost = self._log_call(role, slot, started, "ok", inp, out)
         r = self._role_usage(role)
         r["calls"] += 1
         r["tokens"] += inp + out
         r["model"] = slot.name
+        r["cost_usd"] = round(r.get("cost_usd", 0.0) + (cost or 0.0), 6)
+
+    def _log_call(self, role: str, slot: Slot, started: float, status: str, inp: int, out: int) -> float | None:
+        cost = estimate_cost(slot.model, inp, out) if status == "ok" else 0.0
+        if cost is None:
+            self.usage.priced = False
+        else:
+            self.usage.cost_usd += cost
+        self.usage.calls_log.append({
+            "role": role, "model": slot.model, "key": slot.index, "status": status,
+            "start": round(started, 3), "end": round(time.time(), 3),
+            "input_tokens": inp, "output_tokens": out,
+            "cost_usd": None if cost is None else round(cost, 6)})
+        return cost
 
 
 async def _one(inner: BaseLlm, request: LlmRequest) -> LlmResponse:
