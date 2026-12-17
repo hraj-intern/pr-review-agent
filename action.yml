@@ -25,8 +25,15 @@ runs:
     - uses: actions/setup-python@v5
       with:
         python-version: ${{ inputs.python-version }}
-        cache: pip
-        cache-dependency-path: ${{ github.action_path }}/pr_review_agent/requirements.txt
+        # no `cache: pip` here: setup-python only accepts dependency files inside the caller's
+        # workspace, and ours live in the action directory (failed on the first real run)
+
+    - name: Cache pip downloads
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/pip
+        key: ai-review-pip-${{ runner.os }}-py${{ inputs.python-version }}-${{ github.action_ref }}
+        restore-keys: ai-review-pip-${{ runner.os }}-py${{ inputs.python-version }}-
 
     - name: Install agent
       shell: bash
@@ -35,7 +42,8 @@ runs:
     - name: Pre-pull GitHub MCP server
       shell: bash
       run: |
-        image=$(python -c "import sys; sys.path.insert(0, '$GITHUB_ACTION_PATH'); from pr_review_agent.config import MCP_IMAGE; print(MCP_IMAGE)")
+        image=$(sed -n 's/^MCP_IMAGE = "\([^"]*\)".*/\1/p' "$GITHUB_ACTION_PATH/pr_review_agent/config.py")
+        test -n "$image" || { echo "MCP_IMAGE not found in config.py"; exit 1; }
         docker pull -q "$image"
 
     - name: Install Biome (JS/TS linting)
